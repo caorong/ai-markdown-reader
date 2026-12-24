@@ -29,6 +29,8 @@ export type AgentInfo = {
   title: string
   agent: string
   state: string
+  /** When it entered that state, in ms. */
+  since: number
   /** Set when this plugin already uses the terminal for this document and role. */
   role?: string
 }

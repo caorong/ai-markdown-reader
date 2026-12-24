@@ -26,7 +26,7 @@ Orca lists the access it needs and prints the command to approve it.
 
 - Each document gets a `name.notes.md` next to it. The document itself is never changed.
 - You can edit the notes by hand; keep the `<!-- md-reader:… -->` lines. Text outside discussions is preserved.
-- `.md-reader/` at the workspace root holds only requests and answers in transit. Git ignores it, and it is safe to delete.
+- `.md-reader/` at the workspace root holds requests and answers on their way to the notes. Files older than 7 days are removed; Git ignores the folder.
 
 ## Your own roles
 
@@ -60,4 +60,4 @@ npm install && npx tsc --noEmit -p . && orca plugin test . && orca plugin check 
 
 ## License
 
-[MIT](LICENSE). Includes [marked](https://github.com/markedjs/marked) (MIT).
+[MIT](LICENSE). Includes [marked](https://github.com/markedjs/marked) (MIT) and agent marks from [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT); the marks belong to their owners.

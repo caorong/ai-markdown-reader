@@ -63,7 +63,22 @@ mark.on{background:rgba(234,179,8,.45)}
 .row{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
 .row .grow{flex:1}
 textarea{width:100%;resize:vertical;min-height:62px;padding:8px;border:1px solid var(--orca-input,var(--orca-border));border-radius:6px;background:var(--orca-background);color:var(--orca-foreground)}
-select{max-width:190px;padding:3px 6px;border:1px solid var(--orca-border);border-radius:6px;background:var(--orca-background);color:var(--orca-foreground)}
+.target{display:flex;align-items:center;gap:6px;min-width:0;max-width:200px}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.caret{font-size:10px;opacity:.6}
+.agent-icon{width:16px;height:16px;flex:none}
+.menu{position:fixed;z-index:10;width:min(350px,calc(100vw - 16px));overflow:auto;padding:5px;border:1px solid var(--orca-border);border-radius:10px;background:var(--orca-popover);color:var(--orca-popover-foreground);box-shadow:0 8px 30px rgba(0,0,0,.24)}
+.menu .heading{padding:7px 8px 5px;font-size:12px;font-weight:600;color:var(--orca-muted-foreground)}
+.menu hr{border:0;border-top:1px solid var(--orca-border);margin:5px -5px}
+.item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;text-align:left}
+.item.on,.item:hover:not(:disabled),.item:focus-visible{background:var(--orca-accent);color:var(--orca-accent-foreground)}
+.item:focus-visible{outline:none}
+.item .words{display:flex;flex-direction:column;min-width:0;flex:1}
+.item .name{font-weight:600}
+.item .detail{font-size:12px;color:var(--orca-muted-foreground)}
+.state{width:12px;flex:none;font-size:11px;text-align:center;color:var(--orca-muted-foreground)}
+.state.working::before,.state.blocked::before,.state.waiting::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6}
+.state.blocked::before,.state.waiting::before{background:#f59e0b}
 .roles{display:flex;gap:4px;flex-wrap:wrap}
 .roles button{border-color:var(--orca-border)}
 .roles button.on{background:var(--orca-primary);color:var(--orca-primary-foreground);border-color:transparent}

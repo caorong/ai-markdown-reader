@@ -24,6 +24,16 @@ const inside = (root: string, path: string): boolean => path === root || path.st
 const id = (kind: string): string => `${kind}_${randomUUID().slice(0, 8)}`
 export const notesPathOf = (docPath: string): string => docPath.replace(/\.(md|markdown)$/i, '') + '.notes.md'
 
+/** Requests and replies stay a while, as the agent's terminal still shows their paths. */
+const KEEP_MS = 7 * 24 * 60 * 60 * 1000
+async function removeOld(dir: string): Promise<void> {
+  for (const name of await readdir(dir).catch(() => [])) {
+    const path = join(dir, name)
+    const info = await stat(path).catch(() => null)
+    if (info?.isFile() && /^(req|r)_\w+\.md$/.test(name) && Date.now() - info.mtimeMs > KEEP_MS) await rm(path, { force: true })
+  }
+}
+
 async function writeAtomic(path: string, text: string): Promise<void> {
   const temp = `${path}.${randomUUID().slice(0, 8)}.tmp`
   await writeFile(temp, text)
@@ -154,7 +164,6 @@ export default function activate(orca: OrcaWorkerApi) {
           thread.turns.splice(index + 1, 0, { id: id('a'), by: 'agent', role: asked.role, at: new Date().toISOString(), text: answer })
         })
         finished.add(job.turnId)
-        await rm(job.replyPath, { force: true })
       }
       if (finished.size) await changeStored<Job[]>('jobs', [], (jobs) => jobs.filter((j) => !finished.has(j.turnId)))
       return finished.size
@@ -262,7 +271,7 @@ export default function activate(orca: OrcaWorkerApi) {
     const agents: AgentInfo[] = (await agentsIn(doc.workspaceId)).flatMap((a) => {
       if (!a.terminalId) return []
       const key = Object.keys(sessions).find((k) => k.startsWith(`${doc.path}\n`) && sessions[k] === a.terminalId)
-      return [{ terminalId: a.terminalId, title: a.title ?? '', agent: a.agent ?? 'agent', state: a.state, ...(key ? { role: roleName(key.split('\n')[1]!) } : {}) }]
+      return [{ terminalId: a.terminalId, title: a.title ?? '', agent: a.agent ?? 'agent', state: a.state, since: a.stateStartedAt, ...(key ? { role: roleName(key.split('\n')[1]!) } : {}) }]
     })
     const roles = (await loadRoles(lang)).map(({ prompt: _, ...role }) => role)
     return { agents, roles, rolesDir: ROLES_DIR }
@@ -276,6 +285,7 @@ export default function activate(orca: OrcaWorkerApi) {
     await mkdir(join(temp, 'requests'), { recursive: true })
     await mkdir(join(temp, 'replies'), { recursive: true })
     await writeFile(join(temp, '.gitignore'), '*\n')
+    await Promise.all(['requests', 'replies'].map((name) => removeOld(join(temp, name))))
 
     const file = await loadNotes(doc.path)
     const items = turnIds.map((turnId) => {

@@ -24,7 +24,7 @@ Orca 会列出需要的权限，并给出批准命令。
 
 - 每份文档对应一个 `文件名.notes.md`，和原文放在一起；原文不会被修改。
 - 可以手动编辑笔记，但请保留 `<!-- md-reader:… -->` 标记行。讨论以外的文字会原样保留。
-- 工作区根目录的 `.md-reader/` 只放发给 agent 的请求和临时回答，已自动忽略 Git，可以删除。
+- 工作区根目录的 `.md-reader/` 存放发给 agent 的请求和回答的中转文件，正式内容在笔记里。超过 7 天的会自动清理，已忽略 Git。
 
 ## 自定义角色
 
@@ -58,4 +58,4 @@ npm install && npx tsc --noEmit -p . && orca plugin test . && orca plugin check 
 
 ## 许可证
 
-[MIT](LICENSE)。包含 [marked](https://github.com/markedjs/marked)（MIT）。
+[MIT](LICENSE)。包含 [marked](https://github.com/markedjs/marked)（MIT）和 [LobeHub Icons](https://github.com/lobehub/lobe-icons) 的 agent 图标（MIT），图标商标归各自所有者。

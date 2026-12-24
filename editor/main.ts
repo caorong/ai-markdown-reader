@@ -1,6 +1,7 @@
 import { fingerprint, normalize, roleName, type AgentInfo, type Anchor, type NotesView, type RoleInfo, type Target, type Thread, type Turn } from '../src/shared'
 import { STRINGS, langOf, type ErrorKey } from '../src/strings'
 import { documentLang, findQuote, lineOf, render, splitChapters, type Chapter } from './book'
+import { NEW_AGENTS, agentIcon, agentName } from './agents'
 import { css } from './style'
 
 type Props = Record<string, unknown>
@@ -346,7 +347,6 @@ document.addEventListener('mouseup', () => setTimeout(offerAsk))
 document.addEventListener('keyup', (event) => { if (event.shiftKey || event.key === 'Shift') offerAsk() })
 askButton.addEventListener('mousedown', (event) => event.preventDefault()) // keep the selection
 
-const AGENTS = ['claude', 'codex', 'gemini', 'opencode']
 const roleLabel = (name: string): string => roles.find((r) => r.name === name)?.label ?? name
 
 function defaultTarget(name: string): string {
@@ -365,18 +365,72 @@ function rolePicker(redraw: () => void): HTMLElement {
     ...roles.map((r) => el('button', { class: r.name === role ? 'on' : '', title: r.name, 'aria-pressed': r.name === role,
       onclick: () => { role = r.name; target = ''; void orca.storage.set('role', role).catch(() => undefined); redraw() } }, r.label)))
 }
-function targetPicker(): HTMLElement {
-  const own = agents.filter((a) => a.role)
-  const others = agents.filter((a) => !a.role)
-  const names = new Set([...AGENTS, ...roles.flatMap((r) => (r.agent ? [r.agent] : []))])
-  const group = (label: string, options: HTMLOptionElement[]) => options.length > 0 && el('optgroup', { label }, ...options)
-  const select = el('select', { 'aria-label': t.sendTo, onchange: () => { target = select.value } },
-    group(t.docSessions, own.map((a) => el('option', { value: `t:${a.terminalId}` }, `${roleLabel(a.role!)} · ${a.agent}`))),
-    group(t.otherAgents, others.map((a) => el('option', { value: `t:${a.terminalId}` }, `${a.agent} · ${a.title.slice(0, 30)}`))),
-    group(t.newSession, [...names].map((n) => el('option', { value: `n:${n}` }, t.newAgent(n))))
-  )
-  select.value = chosen()
-  return select
+const ago = (ms: number): string => {
+  const minutes = Math.floor((Date.now() - ms) / 60_000)
+  if (minutes < 1) return t.justNow
+  const [n, unit] = minutes < 60 ? [minutes, 'minute' as const] : minutes < 1440 ? [Math.floor(minutes / 60), 'hour' as const] : [Math.floor(minutes / 1440), 'day' as const]
+  return new Intl.RelativeTimeFormat(lang, { style: 'narrow' }).format(-n, unit)
+}
+const needsPerson = (a: AgentInfo): boolean => a.state === 'blocked' || a.state === 'waiting'
+
+let closeMenu = () => {}
+/** Shows the agent the message will go to; pressing it opens a menu laid out like Orca's own. */
+function targetPicker(redraw: () => void): HTMLElement {
+  const value = chosen()
+  const running = agents.find((a) => `t:${a.terminalId}` === value)
+  const id = running?.agent ?? value.slice(2)
+  const label = running ? [agentName(id), running.role && roleLabel(running.role)].filter(Boolean).join(' · ') : t.newShort(agentName(id))
+  const button = el('button', { class: 'target line', title: running?.title || label, 'aria-haspopup': 'menu', 'aria-label': `${t.sendTo}: ${label}`,
+    onclick: () => openTargets(button, redraw) }, agentIcon(id), el('span', { class: 'name' }, label), el('span', { class: 'caret', 'aria-hidden': 'true' }, '▾'))
+  return button
+}
+function openTargets(anchor: HTMLElement, redraw: () => void) {
+  closeMenu()
+  const value = chosen()
+  const row = (key: string, icon: string, name: string, detail: string, state = '', disabled = false) =>
+    el('button', { class: `item${key === value ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': key === value, disabled, title: name,
+      onclick: () => { target = key; closeMenu(); redraw() } },
+      state !== '' && el('span', { class: `state ${state}`, 'aria-hidden': 'true' }, state === 'done' ? '✓' : ''),
+      agentIcon(icon), el('span', { class: 'words' }, el('span', { class: 'name' }, name), detail ? el('span', { class: 'detail' }, detail) : null))
+  // This document's own sessions first, then whatever changed most recently.
+  const sorted = [...agents].sort((a, b) => Number(!!b.role) - Number(!!a.role) || b.since - a.since)
+  const names = new Set([...NEW_AGENTS, ...roles.flatMap((r) => (r.agent ? [r.agent] : []))])
+  const menu = el('div', { class: 'menu', role: 'menu', 'aria-label': t.sendTo },
+    ...(sorted.length ? [el('div', { class: 'heading' }, t.sendTo), ...sorted.map((a) =>
+      row(`t:${a.terminalId}`, a.agent, a.title || agentName(a.agent),
+        [agentName(a.agent), a.role && roleLabel(a.role), t.states[a.state] ?? a.state, ago(a.since)].filter(Boolean).join(' · '), a.state, needsPerson(a))),
+      el('hr')] : []),
+    el('div', { class: 'heading' }, t.newAgent),
+    ...[...names].map((n) => row(`n:${n}`, n, agentName(n), '')))
+  document.body.append(menu)
+  const from = anchor.getBoundingClientRect()
+  const below = innerHeight - from.bottom - 12
+  const above = from.top - 12
+  const up = below < Math.min(menu.scrollHeight, 320) && above > below
+  menu.style.maxHeight = `${Math.max(120, Math.min(440, up ? above : below))}px`
+  menu.style.left = `${Math.max(8, Math.min(from.left, innerWidth - menu.offsetWidth - 8))}px`
+  menu.style.top = `${up ? from.top - menu.offsetHeight - 4 : from.bottom + 4}px`
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>('.item:not(:disabled)')]
+  const outside = (event: Event) => { if (!menu.contains(event.target as Node) && !anchor.contains(event.target as Node)) closeMenu() }
+  closeMenu = () => {
+    menu.remove()
+    document.removeEventListener('pointerdown', outside, true)
+    window.removeEventListener('resize', closeMenu)
+    closeMenu = () => {}
+  }
+  document.addEventListener('pointerdown', outside, true)
+  window.addEventListener('resize', closeMenu)
+  menu.addEventListener('keydown', (event) => {
+    const all = items()
+    const at = all.indexOf(document.activeElement as HTMLButtonElement)
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key]
+    if (to !== undefined) all[(to + all.length) % all.length]?.focus()
+    else if (event.key === 'Escape' || event.key === 'Tab') { closeMenu(); if (anchor.isConnected) anchor.focus() }
+    else return
+    event.preventDefault()
+    event.stopPropagation() // Escape closes the menu, not the box it was opened from
+  })
+  ;(menu.querySelector<HTMLButtonElement>('.item.on:not(:disabled)') ?? items()[0])?.focus()
 }
 async function refreshTargets() {
   if (!docPath) return
@@ -411,7 +465,7 @@ function openComposer() {
     composer.replaceChildren(
       box,
       el('div', { class: 'row' }, rolePicker(() => { draw(); box.focus() })),
-      el('div', { class: 'row' }, targetPicker(), el('span', { class: 'grow' }),
+      el('div', { class: 'row' }, targetPicker(() => { draw(); box.focus() }), el('span', { class: 'grow' }),
         el('button', { onclick: () => void submit(false) }, t.saveDraft),
         el('button', { class: 'primary', onclick: () => void submit(true) }, SEND))
     )
@@ -428,6 +482,7 @@ function openComposer() {
   void refreshTargets().then(() => { if (!composer.hidden) { draw(); box.focus() } }, (error) => say(reason(error), true))
 }
 function closeComposer() {
+  closeMenu()
   composer.hidden = true
   draftAnchor = null
 }
@@ -540,7 +595,7 @@ function threadView(thread: Thread): HTMLElement {
   })
   card.append(
     el('div', { class: 'row' }, box),
-    el('div', { class: 'row' }, rolePicker(drawSide), el('span', { class: 'grow' }), targetPicker()),
+    el('div', { class: 'row' }, rolePicker(drawSide), el('span', { class: 'grow' }), targetPicker(drawSide)),
     el('div', { class: 'row' },
       el('button', { class: 'line', onclick: () => { editingInsight = thread.id; drawSide() } }, thread.insight ? t.editTakeaway : t.addTakeaway),
       confirmDelete === thread.id

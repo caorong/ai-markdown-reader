@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, symlink, utimes, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -87,4 +87,25 @@ test('identical copies: skips backups, asks when unsure, and remembers the pick'
   assert.deepEqual((await identify()).sort(), [doc, twin].sort())
   await call('pick', { doc: twin })
   assert.deepEqual(await identify(), [twin])
+})
+
+test('an archived reply stays for a while, is archived once, and old ones are removed', async () => {
+  const { root, doc, call } = await setup()
+  const send = async () => {
+    const { turnId } = await call<{ turnId: string }>('thread.create', { doc, anchor, role: 'ask', text: '？', lang: 'zh' })
+    await call('send', { doc, turnIds: [turnId], target: { kind: 'new', agent: 'claude' }, lang: 'zh' })
+  }
+  await send()
+  const requests = join(root, '.md-reader', 'requests')
+  const request = await readFile(join(requests, (await readdir(requests))[0]!), 'utf8')
+  const reply = request.split('\n').find((l) => l.includes('/replies/'))!
+  await writeFile(reply, '答')
+  const recent = new Date(Date.now() - 60_000)
+  await utimes(reply, recent, recent)
+  await call('notes', { doc })
+  assert.equal((await call<NotesView>('notes', { doc })).threads[0]!.turns.length, 2)
+  await access(reply)
+  await utimes(reply, new Date(0), new Date(0))
+  await send()
+  await assert.rejects(access(reply))
 })
