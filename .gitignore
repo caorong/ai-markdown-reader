@@ -1,0 +1,7 @@
+.orca/
+node_modules/
+.DS_Store
+
+# Reading notes and requests are personal
+*.notes.md
+.md-reader/
