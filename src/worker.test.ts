@@ -109,3 +109,51 @@ test('an archived reply stays for a while, is archived once, and old ones are re
   await send()
   await assert.rejects(access(reply))
 })
+
+test('a guide is made once per focus, kept in the notes, and made again only when asked or outdated', async () => {
+  const { root, doc, host, call } = await setup()
+  const make = (focus: string, again = false) => call<{ started: boolean }>('guide.make', { doc, focus, chapters: [{ title: '甲', line: 1 }, { title: '乙', line: 3 }], target: { kind: 'new', agent: 'claude' }, lang: 'zh', again })
+  const requests = join(root, '.md-reader', 'requests')
+  const launches = () => host.callsOf('agent.launch').length
+  host.respond('agents.list', agent('working'))
+
+  // Two presses at once start one agent.
+  assert.deepEqual((await Promise.all([make(' 风险  控制 '), make('风险 控制')])).map((r) => r.started), [true, false])
+  assert.equal(launches(), 1)
+  assert.ok(!(host.callsOf('agent.launch')[0] as { prompt: string }).prompt.includes('风险'))
+  const request = await readFile(join(requests, (await readdir(requests))[0]!), 'utf8')
+  assert.ok(request.includes('风险 控制') && request.includes('#ch-2 (L3) 乙') && request.includes(doc))
+  assert.equal((await call<NotesView>('notes', { doc })).pending[0]!.focus, '风险 控制')
+
+  const reply = request.split('\n').find((l) => l.includes('/replies/'))!
+  await writeFile(reply, '### 一句话\n讲加仓')
+  await utimes(reply, new Date(0), new Date(0))
+  const view = await call<NotesView>('notes', { doc })
+  assert.deepEqual(view.pending, [])
+  assert.deepEqual(view.guides.map((g) => [g.focus, g.hash, g.text]), [['风险 控制', fingerprint(BOOK).hash, '### 一句话\n讲加仓']])
+  assert.ok((await readFile(join(root, 'books', '书.notes.md'), 'utf8')).includes('阅读笔记'))
+
+  assert.equal((await make('风险 控制')).started, false)
+  assert.equal(launches(), 1)
+  assert.equal((await make('')).started, true)
+  assert.equal((await make('风险 控制', true)).started, true)
+  await call('guide.delete', { doc, focus: '风险 控制' })
+  await writeFile(doc, BOOK + '新增')
+  assert.equal((await make('风险 控制')).started, true)
+  assert.equal(launches(), 4)
+})
+
+test('a guide of an older version of the document is kept but not taken as current', async () => {
+  const { root, doc, call } = await setup()
+  const make = () => call<{ started: boolean }>('guide.make', { doc, focus: '', chapters: [], target: { kind: 'new', agent: 'claude' }, lang: 'en', again: false })
+  await make()
+  const requests = join(root, '.md-reader', 'requests')
+  const reply = (await readFile(join(requests, (await readdir(requests))[0]!), 'utf8')).split('\n').find((l) => l.includes('/replies/'))!
+  await writeFile(reply, 'old')
+  await utimes(reply, new Date(0), new Date(0))
+  await call('notes', { doc })
+  assert.equal((await make()).started, false)
+  await writeFile(doc, BOOK + '新增')
+  assert.equal((await make()).started, true)
+  assert.equal((await call<NotesView>('notes', { doc })).guides[0]!.text, 'old')
+})

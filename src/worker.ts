@@ -2,14 +2,15 @@ import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile }
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { newNotes, parseNotes, threadsOf, writeNotes, type NotesFile } from './notes'
+import { guidesOf, newNotes, parseNotes, putGuide, threadsOf, writeNotes, type NotesFile } from './notes'
 import { loadRoles, ROLES_DIR, type Role } from './roles'
-import { fingerprint, roleName, type AgentInfo, type Anchor, type Fingerprint, type NotesView, type Pending, type Target, type Thread, type Turn } from './shared'
+import { cleanFocus, fingerprint, GUIDE, roleName, type AgentInfo, type Anchor, type Fingerprint, type NotesView, type Pending, type Target, type Thread, type Turn } from './shared'
 import { STRINGS, type ErrorKey, type Lang } from './strings'
 
 type Doc = { path: string; workspaceId: string; root: string }
-/** A question an agent has not answered yet. Kept in storage: the worker may stop meanwhile. */
-type Job = { turnId: string; docPath: string; terminalId: string; replyPath: string; sentAt: number }
+/** A question an agent has not answered yet. Kept in storage: the worker may stop meanwhile.
+ *  With `guide` it is a guide being made, and `turnId` is that guide's id. */
+type Job = { turnId: string; docPath: string; terminalId: string; replyPath: string; sentAt: number; guide?: { focus: string; hash: string; lang: Lang } }
 
 const SKIP = new Set(['node_modules', '.git', '.orca', '.md-reader', '.venv', 'venv', '__pycache__', 'dist', 'build'])
 const MAX_FILES = 20_000
@@ -101,6 +102,18 @@ export function buildRequest(docPath: string, items: Item[], lang: Lang): string
   return parts.join('\n')
 }
 
+export function buildGuideRequest(docPath: string, chapters: { title: string; line: number }[], focus: string, replyPath: string, lang: Lang): string {
+  const words = STRINGS[lang].prompt
+  return [
+    words.guide.title, '', words.reading(docPath), words.guide.material, '',
+    ...(focus ? [words.guide.focus, '', focus, ''] : []),
+    words.guide.chapters, '', ...chapters.map((c, i) => `- #ch-${i + 1} (L${c.line}) ${c.title}`), '',
+    words.guide.body(!!focus), '',
+    words.guide.replyTo, '', replyPath, '',
+    '---', '', ...words.guide.rules, ''
+  ].join('\n')
+}
+
 export default function activate(orca: OrcaWorkerApi) {
   const locks = new Map<string, Promise<unknown>>()
   /** One read-change-write at a time per key, so two answers cannot overwrite each other. */
@@ -155,6 +168,7 @@ export default function activate(orca: OrcaWorkerApi) {
         const info = await stat(job.replyPath).catch(() => null)
         if (!info || Date.now() - info.mtimeMs < 700) continue
         await changeNotes(job.docPath, (file) => {
+          if (job.guide) return putGuide(file, { id: job.turnId, focus: job.guide.focus, hash: job.guide.hash, at: new Date().toISOString(), text: answer })
           const thread = threadsOf(file).find((t) => t.turns.some((x) => x.id === job.turnId))
           const index = thread?.turns.findIndex((x) => x.id === job.turnId) ?? -1
           if (!thread || index < 0) return
@@ -162,7 +176,7 @@ export default function activate(orca: OrcaWorkerApi) {
           if (asked.status === 'done') return
           asked.status = 'done'
           thread.turns.splice(index + 1, 0, { id: id('a'), by: 'agent', role: asked.role, at: new Date().toISOString(), text: answer })
-        })
+        }, job.guide?.lang)
         finished.add(job.turnId)
       }
       if (finished.size) await changeStored<Job[]>('jobs', [], (jobs) => jobs.filter((j) => !finished.has(j.turnId)))
@@ -181,9 +195,10 @@ export default function activate(orca: OrcaWorkerApi) {
       const agent = agents.find((a) => a.terminalId === job.terminalId)
       const waited = Date.now() - job.sentAt
       const ended = agent?.state === 'done' && agent.stateStartedAt > job.sentAt && Date.now() - agent.stateStartedAt > 5_000
-      return { turnId: job.turnId, terminalId: job.terminalId, state: agent?.state ?? 'unknown', stalled: ended || (!agent && waited > 60_000) }
+      return { turnId: job.turnId, terminalId: job.terminalId, state: agent?.state ?? 'unknown', stalled: ended || (!agent && waited > 60_000), ...(job.guide ? { focus: job.guide.focus } : {}) }
     })
-    return { threads: threadsOf(await loadNotes(doc.path)), pending, notesPath: notesPathOf(doc.path) }
+    const file = await loadNotes(doc.path)
+    return { threads: threadsOf(file), guides: guidesOf(file), pending, notesPath: notesPathOf(doc.path) }
   }
 
   orca.events.on('agent.status.changed', async () => {
@@ -277,15 +292,38 @@ export default function activate(orca: OrcaWorkerApi) {
     return { agents, roles, rolesDir: ROLES_DIR }
   })
 
-  orca.panels.handle('send', async (input) => {
-    const { doc: path, turnIds, target, lang } = input as { doc: string; turnIds: string[]; target: Target; lang: Lang }
-    const doc = await docOf(path)
-    const roles = await loadRoles(lang)
+  /** Where requests and replies are exchanged with agents. */
+  async function exchangeDir(doc: Doc): Promise<string> {
     const temp = join(doc.root, '.md-reader')
     await mkdir(join(temp, 'requests'), { recursive: true })
     await mkdir(join(temp, 'replies'), { recursive: true })
     await writeFile(join(temp, '.gitignore'), '*\n')
     await Promise.all(['requests', 'replies'].map((name) => removeOld(join(temp, name))))
+    return temp
+  }
+  /** Types one line into an agent's terminal, or starts an agent with it. */
+  async function deliver(doc: Doc, target: Target, message: string): Promise<{ terminalId: string; sentAt: number }> {
+    const sentAt = Date.now()
+    let terminalId: string
+    if (target.kind === 'existing') {
+      const live = (await agentsIn(doc.workspaceId)).find((a) => a.terminalId === target.terminalId)
+      // Without an agent in it, the text would run as a shell command.
+      if (!live) throw fail('conflict', 'agentGone')
+      if (live.state === 'blocked' || live.state === 'waiting') throw fail('conflict', 'agentBusy')
+      terminalId = target.terminalId
+      const sent = await orca.host.call('terminal.sendText', { terminalId, text: message, enter: true })
+      if (!sent.accepted) throw fail('conflict', 'notAccepted')
+    } else {
+      terminalId = (await orca.host.call('agent.launch', { workspaceId: doc.workspaceId, agent: target.agent, prompt: message })).terminalId
+    }
+    return { terminalId, sentAt }
+  }
+
+  orca.panels.handle('send', async (input) => {
+    const { doc: path, turnIds, target, lang } = input as { doc: string; turnIds: string[]; target: Target; lang: Lang }
+    const doc = await docOf(path)
+    const roles = await loadRoles(lang)
+    const temp = await exchangeDir(doc)
 
     const file = await loadNotes(doc.path)
     const items = turnIds.map((turnId) => {
@@ -304,19 +342,7 @@ export default function activate(orca: OrcaWorkerApi) {
     const names = [...new Set(items.map((i) => i.role.name))]
     const message = STRINGS[lang].prompt.typed(names.join(', '), relative(doc.root, requestPath))
 
-    const sentAt = Date.now()
-    let terminalId: string
-    if (target.kind === 'existing') {
-      const live = (await agentsIn(doc.workspaceId)).find((a) => a.terminalId === target.terminalId)
-      // Without an agent in it, the text would run as a shell command.
-      if (!live) throw fail('conflict', 'agentGone')
-      if (live.state === 'blocked' || live.state === 'waiting') throw fail('conflict', 'agentBusy')
-      terminalId = target.terminalId
-      const sent = await orca.host.call('terminal.sendText', { terminalId, text: message, enter: true })
-      if (!sent.accepted) throw fail('conflict', 'notAccepted')
-    } else {
-      terminalId = (await orca.host.call('agent.launch', { workspaceId: doc.workspaceId, agent: target.agent, prompt: message })).terminalId
-    }
+    const { terminalId, sentAt } = await deliver(doc, target, message)
 
     await changeStored<Job[]>('jobs', [], (jobs) => [
       ...jobs.filter((j) => !turnIds.includes(j.turnId)),
@@ -327,6 +353,40 @@ export default function activate(orca: OrcaWorkerApi) {
       for (const t of threadsOf(now).flatMap((x) => x.turns)) if (turnIds.includes(t.id) && t.status === 'draft') t.status = 'sent'
     })
     return { terminalId }
+  })
+
+  orca.panels.handle('guide.make', async (input) => {
+    const { doc: path, chapters, target, lang, again, ...rest } = input as { doc: string; focus: string; chapters: { title: string; line: number }[]; target: Target; lang: Lang; again: boolean }
+    const doc = await docOf(path)
+    const focus = cleanFocus(rest.focus)
+    // One at a time, so pressing twice cannot start two agents.
+    return locked(`guide:${doc.path}`, async () => {
+      const { hash } = fingerprint(await readFile(doc.path, 'utf8'))
+      const same = (j: Job) => j.docPath === doc.path && j.guide?.focus === focus
+      if (!again) {
+        const { guides, pending } = await view(doc)
+        if (guides.some((g) => g.focus === focus && g.hash === hash) || pending.some((p) => p.focus === focus && !p.stalled)) return { started: false }
+      }
+      const temp = await exchangeDir(doc)
+      const replyPath = join(temp, 'replies', `${id('r')}.md`)
+      const requestPath = join(temp, 'requests', `${id('req')}.md`)
+      await writeFile(requestPath, buildGuideRequest(doc.path, chapters, focus, replyPath, lang))
+      const { terminalId, sentAt } = await deliver(doc, target, STRINGS[lang].prompt.typed(STRINGS[lang].guide, relative(doc.root, requestPath)))
+      const job: Job = { turnId: id('g'), docPath: doc.path, terminalId, replyPath, sentAt, guide: { focus, hash, lang } }
+      await changeStored<Job[]>('jobs', [], (jobs) => [...jobs.filter((j) => !same(j)), job])
+      await changeStored<Record<string, string>>('sessions', {}, (all) => ({ ...all, [`${doc.path}\n${GUIDE}`]: terminalId }))
+      return { started: true }
+    })
+  })
+
+  orca.panels.handle('guide.delete', async (input) => {
+    const { doc: path, focus } = input as { doc: string; focus: string }
+    const doc = await docOf(path)
+    await changeStored<Job[]>('jobs', [], (jobs) => jobs.filter((j) => !(j.docPath === doc.path && j.guide?.focus === focus)))
+    if (guidesOf(await loadNotes(doc.path)).some((g) => g.focus === focus)) {
+      await changeNotes(doc.path, (file) => void file.splice(file.findIndex((s) => s.kind === 'guide' && s.guide.focus === focus), 1))
+    }
+    return null
   })
 
   orca.panels.handle('image', async (input) => {

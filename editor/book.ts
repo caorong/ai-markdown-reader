@@ -71,6 +71,28 @@ export function findQuote(text: string, quote: string, prefix: string, suffix: s
   return best
 }
 
+/** Text without spaces and with plain quote marks, and where each character came from. */
+export type Folded = { text: string; at: number[] }
+export function fold(text: string): Folded {
+  const at: number[] = []
+  let out = ''
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (/\s/.test(c)) continue
+    out += /[“”„«»]/.test(c) ? '"' : /[‘’]/.test(c) ? "'" : c
+    at.push(i)
+  }
+  return { text: out, at }
+}
+/** Where an agent's quote is, though line breaks and quote marks may differ from the document. */
+export function findCopied(text: Folded, quote: string): { start: number; end: number } | null {
+  const wanted = fold(quote).text.replace(/^(…|\.{3})+|(…|\.{3})+$/g, '')
+  // A few characters would match by chance and prove nothing.
+  if (wanted.length < 6) return null
+  const from = text.text.indexOf(wanted)
+  return from < 0 ? null : { start: text.at[from]!, end: text.at[from + wanted.length - 1]! + 1 }
+}
+
 /** The source line a quote starts on, or the chapter's own line when formatting hides it. */
 export function lineOf(chapter: Chapter, quote: string): number {
   const start = quote.trim().split('\n')[0]!.slice(0, 20)

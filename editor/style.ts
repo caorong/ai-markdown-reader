@@ -39,6 +39,21 @@ article hr{border:0;border-top:1px solid var(--orca-border);margin:2em 0}
 a[data-href]{text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 mark{background:rgba(234,179,8,.22);color:inherit;cursor:pointer;border-radius:2px}
 mark.on{background:rgba(234,179,8,.45)}
+mark.spot{background:rgba(59,130,246,.28);cursor:auto}
+.bar button.on{background:var(--orca-accent);color:var(--orca-accent-foreground)}
+.guide{max-width:52em;margin:0 auto;padding:20px 28px 72px}
+.guide>.roles{margin-top:12px}
+.guide>.roles button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.guide-text{font-size:var(--size,16px);line-height:1.7;overflow-wrap:anywhere}
+.guide-text h1,.guide-text h2,.guide-text h3{font-size:1.1em;margin:1.6em 0 .6em}
+.guide-text p{margin:.3em 0}
+.guide-text ul,.guide-text ol{padding-left:1.3em;margin:.4em 0}
+.guide-text li{margin:.5em 0}
+.guide-text blockquote{margin:.4em 0 .8em;padding:0 0 0 10px;border-left:3px solid var(--orca-border);font-size:.9em;color:var(--orca-muted-foreground)}
+.guide-text table{border-collapse:collapse;display:block;overflow:auto}
+.guide-text td,.guide-text th{border:1px solid var(--orca-border);padding:4px 8px}
+.guide-text pre{overflow:auto;background:var(--orca-muted);padding:8px;border-radius:6px}
+.jump{padding:1px 6px;margin-left:-6px;color:var(--orca-foreground);text-align:left}
 .pager{max-width:max(calc(46*var(--size,16px)),min(62%,calc(56*var(--size,16px))));margin:0 auto;padding:8px 28px 72px;display:flex;justify-content:space-between;gap:12px}
 .latin article{max-width:max(40em,min(62%,48em));line-height:1.7}
 .latin .pager{max-width:max(calc(40*var(--size,16px)),min(62%,calc(48*var(--size,16px))))}
@@ -62,6 +77,7 @@ mark.on{background:rgba(234,179,8,.45)}
 @media (prefers-reduced-motion:reduce){.dot{animation:none}}
 .row{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
 .row .grow{flex:1}
+input[type=text]{font:inherit;min-width:180px;padding:5px 8px;border:1px solid var(--orca-input,var(--orca-border));border-radius:6px;background:var(--orca-background);color:var(--orca-foreground)}
 textarea{width:100%;resize:vertical;min-height:62px;padding:8px;border:1px solid var(--orca-input,var(--orca-border));border-radius:6px;background:var(--orca-background);color:var(--orca-foreground)}
 .target{display:flex;align-items:center;gap:6px;min-width:0;max-width:200px}
 .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}

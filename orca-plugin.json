@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ai-markdown-reader",
   "name": "AI Markdown Reader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read long Markdown files, books and docs chapter by chapter. Select text to ask or discuss with Claude, Codex or another agent; answers and notes are saved beside the file. Markdown 阅读器：选中原文向 AI 提问、讨论、批注，自动保存读书笔记。",
   "license": "MIT",
   "repository": "https://github.com/caorong/ai-markdown-reader",

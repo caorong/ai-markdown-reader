@@ -20,6 +20,19 @@ export type Turn = {
 }
 export type Thread = Anchor & { id: string; createdAt: string; insight: string; turns: Turn[] }
 
+/** An agent's guide to the whole document. One is kept per focus, so none is made twice. */
+export type Guide = {
+  id: string
+  /** What the person cares about; '' for a general guide. */
+  focus: string
+  /** Fingerprint hash of the document it was made from. */
+  hash: string
+  at: string
+  text: string
+}
+export const GUIDE = 'guide'
+export const cleanFocus = (text: string): string => text.replace(/\s+/g, ' ').trim()
+
 /** Built-in roles had other names at first; notes and settings may still hold them. */
 export const roleName = (name: string): string => ({ question: 'ask', discussion: 'discuss' })[name] ?? name
 
@@ -35,8 +48,9 @@ export type AgentInfo = {
   role?: string
 }
 export type Target = { kind: 'existing'; terminalId: string } | { kind: 'new'; agent: string }
-export type Pending = { turnId: string; terminalId: string; state: string; stalled: boolean }
-export type NotesView = { threads: Thread[]; pending: Pending[]; notesPath: string }
+/** `focus` is set, maybe to '', when what is awaited is a guide and not an answer. */
+export type Pending = { turnId: string; terminalId: string; state: string; stalled: boolean; focus?: string }
+export type NotesView = { threads: Thread[]; guides: Guide[]; pending: Pending[]; notesPath: string }
 
 export type Fingerprint = { hash: string; bytes: number; lines: number }
 

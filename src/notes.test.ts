@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { newNotes, parseNotes, threadsOf, writeNotes } from './notes'
+import { guidesOf, newNotes, parseNotes, putGuide, threadsOf, writeNotes } from './notes'
 import type { Thread } from './shared'
 
 const thread = (over: Partial<Thread> = {}): Thread => ({
@@ -39,4 +39,19 @@ test('English notes keep English labels', () => {
   const text = writeNotes([...newNotes('book.md', 'en'), { kind: 'thread', thread: thread({ insight: 'x' }) }])
   assert.ok(text.includes('★ My takeaway') && text.includes('**Me · discuss'))
   assert.equal(writeNotes(parseNotes(text)), text)
+})
+
+test('guides read back as written, one per focus, above the discussions', () => {
+  const guide = (focus: string, text: string) => ({ id: 'g_1', focus, hash: 'h', at: '2026-12-26T00:00:00.000Z', text })
+  const file = [...newNotes('书.md', 'zh'), { kind: 'thread' as const, thread: thread() }]
+  putGuide(file, guide('', '旧'))
+  putGuide(file, guide('恢复 --> x', '### 一句话\n**粗体**\n<!-- md-reader:end -->\n- 观点\n  > 引文'))
+  putGuide(file, guide('', '**新**'))
+  const text = writeNotes(file)
+  const back = parseNotes(text)
+  assert.deepEqual(guidesOf(back), guidesOf(file))
+  assert.deepEqual(guidesOf(back).map((g) => g.focus), ['', '恢复 --> x'])
+  assert.deepEqual(threadsOf(back), [thread()])
+  assert.equal(writeNotes(back), text)
+  assert.ok(text.indexOf('md-reader:guide') < text.indexOf('md-reader:thread'))
 })

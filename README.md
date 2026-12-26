@@ -22,10 +22,19 @@ Orca lists the access it needs and prints the command to approve it.
    - **Discuss** responds to your idea and asks you one question at a time.
 3. Answers appear beside the text. When something is clear to you, write it down with **Add my takeaway**.
 
+## Guide
+
+Press **Guide** to see what a long document says before you read it.
+
+- The agent reads the whole document once, then gives you its point in one sentence, the key ideas, and what each chapter concludes. ★ marks the few chapters worth reading closely, and says why.
+- Say what you care about, for example "failure recovery", to have it judged by that and get the most relevant passages. Leave it empty for a general guide.
+- Each quote is looked up in the document: press it to go there. One that isn't in the document word for word is marked.
+- Guides are saved in the notes file, one per focus, and open without running the agent again. If the document changes you are told, and you choose whether to make it again.
+
 ## Notes
 
 - Each document gets a `name.notes.md` next to it. The document itself is never changed.
-- You can edit the notes by hand; keep the `<!-- md-reader:… -->` lines. Text outside discussions is preserved.
+- You can edit the notes by hand; keep the `<!-- md-reader:… -->` lines. Text outside discussions and guides is preserved.
 - `.md-reader/` at the workspace root holds requests and answers on their way to the notes. Files older than 7 days are removed; Git ignores the folder.
 
 ## Your own roles

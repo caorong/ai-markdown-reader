@@ -1,6 +1,6 @@
-import { fingerprint, normalize, roleName, type AgentInfo, type Anchor, type NotesView, type RoleInfo, type Target, type Thread, type Turn } from '../src/shared'
+import { cleanFocus, fingerprint, GUIDE, normalize, roleName, type AgentInfo, type Anchor, type Guide, type NotesView, type RoleInfo, type Target, type Thread, type Turn } from '../src/shared'
 import { STRINGS, langOf, type ErrorKey } from '../src/strings'
-import { documentLang, findQuote, lineOf, render, splitChapters, type Chapter } from './book'
+import { documentLang, findCopied, findQuote, fold, lineOf, render, splitChapters, type Chapter, type Folded } from './book'
 import { NEW_AGENTS, agentIcon, agentName } from './agents'
 import { css } from './style'
 
@@ -43,6 +43,15 @@ let roles: RoleInfo[] = []
 let agents: AgentInfo[] = []
 let role = 'discuss'
 let target = '' // '' picks this role's own session, else 't:<terminalId>' or 'n:<agent>'
+let guides: Guide[] = []
+let onGuide = false
+let guideFocus = '' // which guide is shown, by its focus
+let guideTarget = '' // like `target`, for making guides
+let guideNews = false // a guide arrived while the person was reading a chapter
+let guideScroll = 0
+let making = false
+/** The passage a guide led to, marked until the person moves on. */
+let spot: { chapter: number; start: number; end: number } | null = null
 let activeThread = ''
 let showAll = false
 let sideOpen: boolean | null = null // null: open when the chapter has discussions and there is room
@@ -77,12 +86,16 @@ const larger = el('button', { title: t.largerText, 'aria-label': t.largerText, o
 const toc = el('nav', { class: 'toc', 'aria-label': t.contents, hidden: innerWidth <= 1000 })
 const article = el('article')
 const pager = el('div', { class: 'pager' })
-const page = el('div', { class: 'page', tabIndex: -1 }, article, pager)
+const guideBody = el('div', { class: 'guide', hidden: true })
+const page = el('div', { class: 'page', tabIndex: -1 }, guideBody, article, pager)
+const guideButton = el('button', { onclick: () => showGuide() }, t.guide)
+const focusBox = el('input', { type: 'text', class: 'grow', placeholder: t.focusHint, 'aria-label': t.focusHint })
+focusBox.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.isComposing) void makeGuide(focusBox.value) })
 const side = el('aside', { class: 'side', 'aria-label': t.discussions })
 const askButton = el('button', { class: 'ask', hidden: true, onclick: () => openComposer() }, t.askOrDiscuss)
 const composer = el('div', { class: 'composer', hidden: true, role: 'dialog', 'aria-label': t.composerLabel })
 document.body.append(
-  el('div', { class: 'bar' }, el('button', { onclick: () => { toc.hidden = !toc.hidden } }, t.contents), title, smaller, larger, batch, sideButton),
+  el('div', { class: 'bar' }, el('button', { onclick: () => { toc.hidden = !toc.hidden } }, t.contents), guideButton, title, smaller, larger, batch, sideButton),
   notice,
   el('div', { class: 'main' }, toc, page, side),
   askButton,
@@ -156,17 +169,23 @@ const threadChapter = (thread: Thread): number => {
   return byTitle >= 0 ? byTitle : -1
 }
 const placed = new Map<string, number>()
+/** Each chapter's text as shown, rendered once when first needed. */
+const chapterTexts = new Map<number, string>()
+const chapterFolds = new Map<number, Folded>()
+function textOf(i: number): string {
+  if (!chapterTexts.has(i)) {
+    const box = document.createElement('template')
+    box.innerHTML = render(chapters[i]!.source)
+    chapterTexts.set(i, box.content.textContent ?? '')
+  }
+  return chapterTexts.get(i)!
+}
+function foldOf(i: number): Folded {
+  if (!chapterFolds.has(i)) chapterFolds.set(i, fold(textOf(i)))
+  return chapterFolds.get(i)!
+}
 /** The chapter each discussion belongs to, searching the whole document only when it moved. */
 function placeThreads() {
-  const texts = new Map<number, string>()
-  const textOf = (i: number): string => {
-    if (!texts.has(i)) {
-      const box = document.createElement('template')
-      box.innerHTML = render(chapters[i]!.source)
-      texts.set(i, box.content.textContent ?? '')
-    }
-    return texts.get(i)!
-  }
   lost = new Set()
   for (const t of threads) {
     if (placed.has(t.id)) {
@@ -189,36 +208,42 @@ function textNodes(): Text[] {
   return nodes
 }
 
+function markRange(start: number, end: number, props: Props) {
+  let at = 0
+  for (const node of textNodes()) {
+    const from = Math.max(start, at)
+    const to = Math.min(end, at + node.data.length)
+    const base = at
+    at += node.data.length
+    if (from >= to || !node.data.slice(from - base, to - base).trim()) continue
+    const part = node.splitText(from - base)
+    part.splitText(to - from)
+    const mark = el('mark', props)
+    part.replaceWith(mark)
+    mark.append(part)
+  }
+}
 function drawMarks() {
   for (const mark of article.querySelectorAll('mark')) mark.replaceWith(...mark.childNodes)
   article.normalize()
   for (const thread of inChapter(current)) {
     const start = findQuote(article.textContent ?? '', thread.quote, thread.prefix, thread.suffix)
     if (start < 0) continue
-    const end = start + thread.quote.length
-    let at = 0
-    for (const node of textNodes()) {
-      const from = Math.max(start, at)
-      const to = Math.min(end, at + node.data.length)
-      const base = at
-      at += node.data.length
-      if (from >= to || !node.data.slice(from - base, to - base).trim()) continue
-      const part = node.splitText(from - base)
-      part.splitText(to - from)
-      const mark = el('mark', { 'data-thread': thread.id, class: thread.id === activeThread ? 'on' : '' })
-      part.replaceWith(mark)
-      mark.append(part)
-    }
+    markRange(start, start + thread.quote.length, { 'data-thread': thread.id, class: thread.id === activeThread ? 'on' : '' })
   }
+  if (spot?.chapter === current) markRange(spot.start, spot.end, { class: 'spot' })
 }
 
 function drawToc() {
+  guideButton.classList.toggle('on', onGuide)
+  guideButton.replaceChildren(t.guide, ...(guideNews ? [unreadDot()] : []))
   toc.replaceChildren(
+    el('button', { class: onGuide ? 'on' : '', onclick: () => { showGuide(); if (innerWidth <= 1000) toc.hidden = true } }, el('span', {}, t.guide), guideNews && unreadDot()),
     ...chapters.map((c, i) => {
       const count = inChapter(i).length
       return el(
         'button',
-        { class: i === current ? 'on' : '', title: c.title, onclick: () => { showChapter(i); if (innerWidth <= 1000) toc.hidden = true } },
+        { class: !onGuide && i === current ? 'on' : '', title: c.title, onclick: () => { showChapter(i); if (innerWidth <= 1000) toc.hidden = true } },
         el('span', {}, c.title),
         inChapter(i).some(isUnread) && unreadDot(),
         count > 0 && el('span', { class: 'count' }, String(count))
@@ -228,6 +253,8 @@ function drawToc() {
 }
 
 function showChapter(index: number, scroll = 0) {
+  leaveGuide()
+  if (spot?.chapter !== index) spot = null
   current = Math.max(0, Math.min(index, chapters.length - 1))
   const chapter = chapters[current]!
   article.innerHTML = render(chapter.source)
@@ -281,11 +308,127 @@ async function loadImages() {
 let placeTimer = 0
 function rememberPlace() {
   clearTimeout(placeTimer)
+  if (onGuide) return
   placeTimer = window.setTimeout(() => {
-    if (docPath) void orca.storage.set(`place:${docPath}`, { chapter: current, scroll: page.scrollTop }).catch(() => undefined)
+    if (docPath && !onGuide) void orca.storage.set(`place:${docPath}`, { chapter: current, scroll: page.scrollTop }).catch(() => undefined)
   }, 400)
 }
 page.addEventListener('scroll', () => { askButton.hidden = true; rememberPlace() })
+
+// ---- Guide ----
+
+function leaveGuide() {
+  if (!onGuide) return
+  guideScroll = page.scrollTop
+  onGuide = false
+  guideBody.hidden = true
+  article.hidden = pager.hidden = false
+}
+function showGuide() {
+  if (onGuide) return
+  onGuide = true
+  guideNews = false
+  askButton.hidden = true
+  article.hidden = pager.hidden = true
+  guideBody.hidden = false
+  title.textContent = t.guide
+  drawGuide()
+  drawToc()
+  drawSide()
+  page.scrollTop = guideScroll
+  void refreshTargets().then(() => { if (onGuide) drawGuide() }, (error) => say(reason(error), true))
+}
+
+async function makeGuide(text: string, again = false) {
+  if (!docPath || making) return
+  const doc = docPath
+  const focus = cleanFocus(text)
+  making = true
+  drawGuide()
+  await attempt(async () => {
+    // The worker answers without starting an agent when it already has this guide.
+    await ask('guide.make', { doc, focus, chapters: chapters.map(({ title, line }) => ({ title, line })), target: toTarget(chosen(true)), lang, again }, 60_000)
+    if (doc !== docPath) return
+    guideFocus = focus
+    if (cleanFocus(focusBox.value) === focus) focusBox.value = ''
+    guideScroll = 0
+    await refreshTargets()
+    await refresh()
+  })
+  making = false
+  drawGuide()
+}
+
+function goTo(chapter: number, range: { start: number; end: number } | null) {
+  spot = range && { chapter, ...range }
+  showChapter(chapter)
+  article.querySelector('mark.spot')?.scrollIntoView({ block: 'center' })
+}
+/** A chapter link's text is surer than its number, which shifts when chapters are added. */
+function chapterOf(link: HTMLElement): number {
+  const number = /^#ch-(\d+)$/.exec(link.dataset.href ?? '')?.[1]
+  if (!number) return -1
+  const at = Number(number) - 1
+  const name = link.textContent?.trim()
+  if (chapters[at]?.title === name) return at
+  const byTitle = chapters.findIndex((c) => c.title === name)
+  return byTitle >= 0 ? byTitle : chapters[at] ? at : -1
+}
+
+/** The guide's text, with each quote looked up in the document rather than taken on trust. */
+function guideText(guide: Guide): HTMLElement {
+  const body = el('div', { class: 'guide-text' })
+  body.innerHTML = render(guide.text)
+  for (const img of body.querySelectorAll('img')) img.replaceWith(img.alt)
+  for (const quote of body.querySelectorAll('blockquote')) {
+    const words = quote.textContent ?? ''
+    let place: { start: number; end: number } | null = null
+    const chapter = chapters.findIndex((_, i) => (place = findCopied(foldOf(i), words)) !== null)
+    if (chapter >= 0) quote.append(el('button', { class: 'jump', onclick: () => goTo(chapter, place) }, t.toSource(chapters[chapter]!.title)))
+    else quote.append(el('div', { class: 'status' }, t.unverified))
+  }
+  for (const link of body.querySelectorAll<HTMLElement>('a[data-href]')) {
+    const chapter = chapterOf(link)
+    const open = () => {
+      if (chapter >= 0) goTo(chapter, null)
+      else if (/^https?:\/\//i.test(link.dataset.href!)) void orca.shell?.openExternal(link.dataset.href!)
+    }
+    link.addEventListener('click', open)
+    link.addEventListener('keydown', (event) => { if (event.key === 'Enter') open() })
+  }
+  return body
+}
+
+function drawGuide() {
+  if (!onGuide) return
+  const typingFocus = document.activeElement === focusBox
+  const jobs = [...pending.values()].filter((p) => p.focus !== undefined)
+  const known = [...new Set([...guides.map((g) => g.focus), ...jobs.map((p) => p.focus!)])]
+  if (known.length && !known.includes(guideFocus)) guideFocus = known[known.length - 1]!
+  const guide = guides.find((g) => g.focus === guideFocus)
+  const job = jobs.find((p) => p.focus === guideFocus)
+  const running = !!job && !job.stalled
+  const remake = () => el('button', { class: 'line', disabled: making, onclick: () => void makeGuide(guideFocus, true) }, t.remakeGuide)
+  const key = `guide:${guideFocus}`
+  const remove = () => confirmDelete === key
+    ? el('button', { class: 'error', onclick: () => void attempt(async () => { await ask('guide.delete', { doc: docPath, focus: guideFocus }); confirmDelete = ''; await refresh() }) }, t.confirmDelete)
+    : el('button', { class: 'muted', onclick: () => { confirmDelete = key; drawGuide() } }, t.remove)
+  guideBody.replaceChildren(
+    el('div', { class: 'row' }, focusBox, targetPicker(drawGuide, true),
+      el('button', { class: 'primary', disabled: making || !docPath, onclick: () => void makeGuide(focusBox.value) }, t.makeGuide)),
+    ...(known.length ? [el('div', { class: 'roles' }, ...known.map((focus) =>
+      el('button', { class: focus === guideFocus ? 'on' : '', 'aria-pressed': focus === guideFocus, title: focus || t.generalGuide,
+        onclick: () => { guideFocus = focus; confirmDelete = ''; drawGuide(); page.scrollTop = 0 } }, focus || t.generalGuide)))] : [el('p', { class: 'muted' }, t.guideIntro)]),
+    ...(running ? [job.state === 'blocked' || job.state === 'waiting'
+      ? el('div', { class: 'status error' }, t.agentWaiting)
+      : el('div', { class: 'status' }, el('span', { class: 'dot' }), t.makingGuide)] : []),
+    ...(job?.stalled ? [el('div', { class: 'status' }, t.agentStopped)] : []),
+    ...(guide && !running && guide.hash !== fingerprint(text).hash ? [el('div', { class: 'status error' }, t.staleGuide)] : []),
+    ...(guide ? [guideText(guide)] : []),
+    ...(guide || job ? [el('div', { class: 'row' }, guide ? el('span', { class: 'muted' }, ago(Date.parse(guide.at))) : null, el('span', { class: 'grow' }), !running && remake(), remove())] : [])
+  )
+  if (typingFocus) focusBox.focus()
+}
 
 article.addEventListener('click', (event) => {
   const node = event.target as Element
@@ -302,7 +445,7 @@ function activate(id: string, scrollText: boolean) {
   activeThread = id
   const thread = threads.find((t) => t.id === id)
   const at = thread ? (placed.get(id) ?? -1) : -1
-  if (scrollText && at >= 0 && at !== current) showChapter(at)
+  if (scrollText && at >= 0 && (onGuide || at !== current)) showChapter(at)
   else { drawMarks(); drawSide() }
   if (scrollText) article.querySelector(`mark[data-thread="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' })
   else side.querySelector('.card.on')?.scrollIntoView({ block: 'nearest' })
@@ -347,15 +490,16 @@ document.addEventListener('mouseup', () => setTimeout(offerAsk))
 document.addEventListener('keyup', (event) => { if (event.shiftKey || event.key === 'Shift') offerAsk() })
 askButton.addEventListener('mousedown', (event) => event.preventDefault()) // keep the selection
 
-const roleLabel = (name: string): string => roles.find((r) => r.name === name)?.label ?? name
+const roleLabel = (name: string): string => name === GUIDE ? t.guide : roles.find((r) => r.name === name)?.label ?? name
 
 function defaultTarget(name: string): string {
   const own = agents.find((a) => a.role === name)
   return own ? `t:${own.terminalId}` : `n:${roles.find((r) => r.name === name)?.agent ?? 'claude'}`
 }
-const chosen = (): string => {
-  const alive = target.startsWith('n:') || agents.some((a) => `t:${a.terminalId}` === target)
-  return target && alive ? target : defaultTarget(role)
+const chosen = (forGuide = false): string => {
+  const picked = forGuide ? guideTarget : target
+  const alive = picked.startsWith('n:') || agents.some((a) => `t:${a.terminalId}` === picked)
+  return picked && alive ? picked : defaultTarget(forGuide ? GUIDE : role)
 }
 const toTarget = (value: string): Target =>
   value.startsWith('t:') ? { kind: 'existing', terminalId: value.slice(2) } : { kind: 'new', agent: value.slice(2) }
@@ -375,21 +519,21 @@ const needsPerson = (a: AgentInfo): boolean => a.state === 'blocked' || a.state 
 
 let closeMenu = () => {}
 /** Shows the agent the message will go to; pressing it opens a menu laid out like Orca's own. */
-function targetPicker(redraw: () => void): HTMLElement {
-  const value = chosen()
+function targetPicker(redraw: () => void, forGuide = false): HTMLElement {
+  const value = chosen(forGuide)
   const running = agents.find((a) => `t:${a.terminalId}` === value)
   const id = running?.agent ?? value.slice(2)
   const label = running ? [agentName(id), running.role && roleLabel(running.role)].filter(Boolean).join(' · ') : t.newShort(agentName(id))
   const button = el('button', { class: 'target line', title: running?.title || label, 'aria-haspopup': 'menu', 'aria-label': `${t.sendTo}: ${label}`,
-    onclick: () => openTargets(button, redraw) }, agentIcon(id), el('span', { class: 'name' }, label), el('span', { class: 'caret', 'aria-hidden': 'true' }, '▾'))
+    onclick: () => openTargets(button, redraw, forGuide) }, agentIcon(id), el('span', { class: 'name' }, label), el('span', { class: 'caret', 'aria-hidden': 'true' }, '▾'))
   return button
 }
-function openTargets(anchor: HTMLElement, redraw: () => void) {
+function openTargets(anchor: HTMLElement, redraw: () => void, forGuide: boolean) {
   closeMenu()
-  const value = chosen()
+  const value = chosen(forGuide)
   const row = (key: string, icon: string, name: string, detail: string, state = '', disabled = false) =>
     el('button', { class: `item${key === value ? ' on' : ''}`, role: 'menuitemradio', 'aria-checked': key === value, disabled, title: name,
-      onclick: () => { target = key; closeMenu(); redraw() } },
+      onclick: () => { if (forGuide) guideTarget = key; else target = key; closeMenu(); redraw() } },
       state !== '' && el('span', { class: `state ${state}`, 'aria-hidden': 'true' }, state === 'done' ? '✓' : ''),
       agentIcon(icon), el('span', { class: 'words' }, el('span', { class: 'name' }, name), detail ? el('span', { class: 'detail' }, detail) : null))
   // This document's own sessions first, then whatever changed most recently.
@@ -608,7 +752,7 @@ function threadView(thread: Thread): HTMLElement {
 }
 
 function drawSide() {
-  const here = inChapter(current)
+  const here = onGuide ? [] : inChapter(current)
   side.hidden = !(sideOpen ?? (here.length > 0 && innerWidth > 760))
   drawSideButton()
   const waiting = drafts().length
@@ -644,7 +788,10 @@ async function refresh() {
   const doc = docPath
   const got = await ask<NotesView>('notes', { doc })
   if (doc !== docPath) return
+  // Not news on first load, only when it was awaited here.
+  if (!onGuide && got.guides.some((g) => pending.has(g.id))) guideNews = true
   threads = got.threads
+  guides = got.guides
   pending = new Map(got.pending.map((p) => [p.turnId, p]))
   clearTimeout(pollTimer)
   if (pending.size) pollTimer = window.setTimeout(() => void refresh().catch((error) => say(reason(error), true)), 2_000)
@@ -664,19 +811,21 @@ async function refresh() {
   if (getSelection()?.isCollapsed !== false || side.contains(getSelection()!.anchorNode)) drawMarks()
   drawToc()
   drawSide()
+  drawGuide()
 }
 orca.plugin.on('notes.changed' as never, () => void refresh().catch(() => undefined))
 window.addEventListener('focus', () => void refresh().catch(() => undefined))
 
 async function useDocument(path: string) {
-  if (path !== docPath) seen = null
+  if (path !== docPath) { seen = null; guideFocus = ''; guideTarget = '' }
   docPath = path
   title.title = path
   notice.hidden = true
   lastView = ''
   await Promise.all([refreshTargets(), refresh()])
   const place = (await orca.storage.get(`place:${path}`)) as { chapter: number; scroll: number } | null
-  if (place && current === 0) showChapter(place.chapter, place.scroll)
+  if (onGuide) drawGuide()
+  else if (place && current === 0) showChapter(place.chapter, place.scroll)
   else void loadImages()
 }
 
@@ -699,6 +848,9 @@ function load(value: string) {
   article.lang = toc.lang = own
   page.classList.toggle('latin', own === 'en')
   placed.clear()
+  chapterTexts.clear()
+  chapterFolds.clear()
+  spot = null
   placeThreads()
 }
 const savedSize = await orca.storage.get('fontSize').catch(() => null)
@@ -708,7 +860,12 @@ showChapter(0)
 session.onReplace((value) => {
   const scroll = page.scrollTop
   load(value)
-  showChapter(current, scroll)
+  if (onGuide) {
+    // Keep the guide open, but have the changed chapter ready behind it.
+    current = Math.min(current, chapters.length - 1)
+    drawToc()
+    drawGuide()
+  } else showChapter(current, scroll)
   void attempt(identify)
 })
 const savedRole = await orca.storage.get('role').catch(() => null)

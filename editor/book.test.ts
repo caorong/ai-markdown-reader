@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { STRINGS } from '../src/strings'
-import { documentLang, findQuote, render, splitChapters } from './book'
+import { documentLang, findCopied, findQuote, fold, render, splitChapters } from './book'
 
 test('books split at h1, documents with one title split at h2', () => {
   assert.deepEqual(splitChapters('# 甲\na\n# 乙\nb', STRINGS.zh).map((c) => c.title), ['甲', '乙'])
@@ -27,4 +27,12 @@ test('the document language comes from its text, not from a few foreign words', 
   assert.equal(documentLang('逆向投资 contrarian investing 的关键在于估值是否足够低'), 'zh-CN')
   assert.equal(documentLang('The word 仁 has no single English equivalent in this book.'), 'en')
   assert.equal(documentLang('これは日本語の文章です。投資について書いてあります。'), 'ja')
+})
+
+test('a copied quote is found despite line breaks and quote marks, but not when reworded', () => {
+  const text = '前文。他说“先写\n证据”，再加仓。后文'
+  const found = findCopied(fold(text), '他说"先写证据"，再加仓。\n')!
+  assert.equal(text.slice(found.start, found.end), '他说“先写\n证据”，再加仓。')
+  assert.equal(findCopied(fold(text), '他说应该先写证据再加仓'), null)
+  assert.equal(findCopied(fold(text), '前文。'), null)
 })

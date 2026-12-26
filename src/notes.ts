@@ -1,12 +1,12 @@
 // The archive format: a Markdown file people can read and edit, with HTML comments marking
-// where each discussion and turn begins. Anything outside a discussion is kept as it is.
-import { roleName, type Thread, type Turn } from './shared'
+// where each guide, discussion and turn begins. Anything outside them is kept as it is.
+import { roleName, type Guide, type Thread, type Turn } from './shared'
 import { STRINGS, type Lang, type Strings } from './strings'
 
-type Segment = { kind: 'raw'; text: string } | { kind: 'thread'; thread: Thread }
+type Segment = { kind: 'raw'; text: string } | { kind: 'thread'; thread: Thread } | { kind: 'guide'; guide: Guide }
 export type NotesFile = Segment[]
 
-const MARK = /^<!-- md-reader:(thread|insight|turn|end)(?: (\{.*\}))? -->$/
+const MARK = /^<!-- md-reader:(guide|thread|insight|turn|end)(?: (\{.*\}))? -->$/
 
 const encodeMeta = (value: unknown): string =>
   JSON.stringify(value).replace(/-/g, '\\u002d').replace(/>/g, '\\u003e')
@@ -25,7 +25,7 @@ export function parseNotes(source: string): NotesFile {
   const out: NotesFile = []
   let raw: string[] = []
   let thread: Thread | null = null
-  let original: string[] = []
+  let guide: Omit<Guide, 'text'> | null = null
   let part: { kind: 'skip' } | { kind: 'insight' } | { kind: 'turn'; meta: Omit<Turn, 'text'> } = { kind: 'skip' }
   let body: string[] = []
 
@@ -40,11 +40,15 @@ export function parseNotes(source: string): NotesFile {
     body = []
   }
   const closeThread = () => {
+    if (guide) {
+      out.push({ kind: 'guide', guide: { ...guide, text: bodyAfterLabel(body) } })
+      guide = null
+      body = []
+    }
     if (!thread) return
     closePart()
     out.push({ kind: 'thread', thread })
     thread = null
-    original = []
   }
 
   for (const line of source.split('\n')) {
@@ -63,15 +67,20 @@ export function parseNotes(source: string): NotesFile {
       flushRaw()
       // This key order is the written one, so rewriting an unchanged file changes nothing.
       thread = { id: '', quote: '', prefix: '', suffix: '', chapter: '', chapterIndex: 0, line: 0, createdAt: '', ...meta, insight: '', turns: [] } as unknown as Thread
+    } else if (kind === 'guide' && typeof meta?.id === 'string' && typeof meta.focus === 'string') {
+      closeThread()
+      flushRaw()
+      body = []
+      guide = { id: '', focus: '', hash: '', at: '', ...meta } as unknown as Omit<Guide, 'text'>
     } else if (thread && kind === 'insight') {
       closePart()
       part = { kind: 'insight' }
     } else if (thread && kind === 'turn' && typeof meta?.id === 'string') {
       closePart()
       part = { kind: 'turn', meta: meta as unknown as Omit<Turn, 'text'> }
-    } else if (thread && kind === 'end') {
+    } else if ((thread || guide) && kind === 'end') {
       closeThread()
-    } else if (thread) {
+    } else if (thread || guide) {
       body.push(line)
     } else {
       raw.push(line)
@@ -114,6 +123,11 @@ function writeThread(thread: Thread, words: Strings['notes']): string {
   return lines.join('\n')
 }
 
+function writeGuide({ text, ...meta }: Guide, words: Strings['notes']): string {
+  const label = [words.guide, meta.focus, stamp(meta.at)].filter(Boolean).join(' · ')
+  return [`<!-- md-reader:guide ${encodeMeta(meta)} -->`, `**${label}**`, '', escapeBody(text.trim()), '', '<!-- md-reader:end -->'].join('\n')
+}
+
 /** A notes file keeps the language it was started in; the first ones, all Chinese, do not say. */
 const LANG = /^<!-- md-reader:lang (en|zh) -->$/m
 function langIn(file: NotesFile): Lang {
@@ -126,12 +140,25 @@ function langIn(file: NotesFile): Lang {
 
 export function writeNotes(file: NotesFile): string {
   const words = STRINGS[langIn(file)].notes
-  const text = file.map((s) => (s.kind === 'raw' ? s.text : writeThread(s.thread, words))).join('\n')
+  const text = file.map((s) => (s.kind === 'raw' ? s.text : s.kind === 'guide' ? writeGuide(s.guide, words) : writeThread(s.thread, words))).join('\n')
   return text.endsWith('\n') ? text : `${text}\n`
 }
 
 export const threadsOf = (file: NotesFile): Thread[] =>
   file.flatMap((s) => (s.kind === 'thread' ? [s.thread] : []))
+
+export const guidesOf = (file: NotesFile): Guide[] =>
+  file.flatMap((s) => (s.kind === 'guide' ? [s.guide] : []))
+
+/** Replaces the guide with the same focus; a first one goes above the discussions. */
+export function putGuide(file: NotesFile, guide: Guide): void {
+  const old = file.findIndex((s) => s.kind === 'guide' && s.guide.focus === guide.focus)
+  if (old >= 0) file[old] = { kind: 'guide', guide }
+  else {
+    const at = file.findIndex((s) => s.kind === 'thread')
+    file.splice(at < 0 ? file.length : at, 0, { kind: 'guide', guide })
+  }
+}
 
 export const newNotes = (docName: string, lang: Lang): NotesFile => [
   { kind: 'raw', text: `${STRINGS[lang].notes.title(docName)}\n<!-- md-reader:lang ${lang} -->\n\n${STRINGS[lang].notes.source}[${docName}](<${docName}>)\n` }
